@@ -333,7 +333,7 @@ async function sendCommand(deviceId, command, source = "MANUAL") {
         [
           Query.equal("deviceId", deviceId),
           Query.equal("executed", false),
-          Query.select(["command", "source", "createdAt"]),
+          Query.select(["$id", "command", "source", "createdAt"]),
           Query.orderAsc("$createdAt")
         ]
       );
@@ -393,7 +393,7 @@ const STALE_AFTER_MS = 5 * 60 * 1000;
         [
           Query.equal("deviceId", deviceId),
           Query.equal("executed", false),
-          Query.select(["command", "source", "createdAt"]),
+          Query.select(["$id", "command", "source", "createdAt"]),
           Query.orderAsc("$createdAt")
         ]
       );
@@ -410,10 +410,33 @@ const STALE_AFTER_MS = 5 * 60 * 1000;
 
     if (samePending) {
 
+      let websocketDelivered = false;
+
+      try {
+        websocketDelivered = sendCommandToDevice(
+          deviceId,
+          command,
+          samePending.$id
+        );
+
+        console.log(
+          websocketDelivered
+            ? `[WS] Existing pending command resent: ${command} -> ${deviceId}`
+            : `[WS] Existing pending command not sent; device disconnected: ${deviceId}`
+        );
+      } catch (wsError) {
+        console.error(
+          `[WS] Pending command resend failed: ${deviceId} | ${wsError.message}`
+        );
+      }
+
       return {
         ...samePending,
-        ignored: true,
-        message: "Same command already pending"
+        ignored: !websocketDelivered,
+        websocketDelivered,
+        message: websocketDelivered
+          ? "Existing pending command resent via WebSocket"
+          : "Same command pending; WebSocket delivery unsuccessful"
       };
 
     }
