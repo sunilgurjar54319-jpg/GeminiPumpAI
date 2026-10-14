@@ -4,6 +4,7 @@ const { updateStatus } = require("./services/statusService");
 const { getRecoveryState } = require("./services/recoveryService");
 
 const deviceConnections = new Map();
+const inFlightCommands = new Map();
 
 function setupWebSocket(server) {
   const wss = new WebSocket.Server({ server });
@@ -95,10 +96,14 @@ function setupWebSocket(server) {
           const { completeCommand } = require("./services/commandService");
 
           completeCommand(commandId)
-            .then(() => {
-              console.log(
-                `[WS] Command completed: ${commandId} -> ${deviceId}`
-              );
+            .then(async () => {
+              console.log(`[WS] Command completed: ${commandId} -> ${deviceId}`);
+              const active = inFlightCommands.get(deviceId);
+              if (active && active.commandId === commandId && active.ws === ws) {
+                inFlightCommands.delete(deviceId);
+              }
+              const { dispatchNextPendingCommand } = require("./services/commandService");
+              await dispatchNextPendingCommand(deviceId);
             })
             .catch((error) => {
               console.error(
@@ -119,6 +124,9 @@ function setupWebSocket(server) {
           for (const deviceId of devices) {
             if (!deviceId) continue;
 
+            if (deviceConnections.get(deviceId) !== ws) {
+              inFlightCommands.delete(deviceId);
+            }
             deviceConnections.set(deviceId, ws);
             console.log(`[WS] Device registered: ${deviceId}`);
 
@@ -171,6 +179,8 @@ function setupWebSocket(server) {
       for (const [deviceId, connection] of deviceConnections.entries()) {
         if (connection === ws) {
           deviceConnections.delete(deviceId);
+          const active = inFlightCommands.get(deviceId);
+          if (active && active.ws === ws) inFlightCommands.delete(deviceId);
           console.log(`[WS] Device disconnected: ${deviceId}`);
 
           heartbeatDevice(deviceId, "DISCONNECTED")
@@ -199,23 +209,26 @@ function setupWebSocket(server) {
 
 function sendCommandToDevice(deviceId, command, commandId) {
   const ws = deviceConnections.get(deviceId);
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
 
-  if (!ws || ws.readyState !== WebSocket.OPEN) {
-    return false;
+  const active = inFlightCommands.get(deviceId);
+  if (active) {
+    console.log(`[WS] Waiting for command acknowledgement: ${active.commandId}`);
+    return true; // This command remains persisted in Appwrite's queue.
   }
 
-  ws.send(JSON.stringify({
-    type: "command",
-    deviceId,
-    command,
-    commandId
-  }));
-
-  console.log(
-    `[WS] Command sent: ${command} -> ${deviceId} | commandId=${commandId}`
-  );
-
-  return true;
+  inFlightCommands.set(deviceId, { commandId, ws });
+  try {
+    ws.send(JSON.stringify({ type: "command", deviceId, command, commandId }));
+    console.log(`[WS] Command sent: ${command} -> ${deviceId} | commandId=${commandId}`);
+    return true;
+  } catch (error) {
+    if (inFlightCommands.get(deviceId)?.commandId === commandId) {
+      inFlightCommands.delete(deviceId);
+    }
+    console.error(`[WS] Send failed: ${deviceId} | ${error.message}`);
+    return false;
+  }
 }
 
 module.exports = {

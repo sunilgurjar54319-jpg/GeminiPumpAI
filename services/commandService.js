@@ -413,11 +413,7 @@ const STALE_AFTER_MS = 5 * 60 * 1000;
       let websocketDelivered = false;
 
       try {
-        websocketDelivered = sendCommandToDevice(
-          deviceId,
-          command,
-          samePending.$id
-        );
+        websocketDelivered = await dispatchNextPendingCommand(deviceId);
 
         console.log(
           websocketDelivered
@@ -527,15 +523,11 @@ const STALE_AFTER_MS = 5 * 60 * 1000;
     // ==================================
     // If ESP32 is connected through WebSocket,
     // push the command immediately.
-    // HTTP polling remains the fallback.
+    // Pending commands are dispatched in queue order over WebSocket.
     let websocketDelivered = false;
 
     try {
-      websocketDelivered = sendCommandToDevice(
-        deviceId,
-        command,
-        result.$id
-      );
+      websocketDelivered = await dispatchNextPendingCommand(deviceId);
 
       if (websocketDelivered) {
         console.log(
@@ -832,6 +824,30 @@ async function getCommand(deviceId) {
 
 
 
+
+// Dispatch the oldest unfinished command for this device.
+async function dispatchNextPendingCommand(deviceId) {
+  try {
+    const pending = await databases.listDocuments(
+      DATABASE_ID,
+      COMMAND_COLLECTION,
+      [
+        Query.equal("deviceId", deviceId),
+        Query.equal("executed", false),
+        Query.select(["$id", "command", "source", "createdAt"]),
+        Query.orderAsc("$createdAt"),
+        Query.limit(1)
+      ]
+    );
+    if (!pending.documents.length) return false;
+    const item = pending.documents[0];
+    return sendCommandToDevice(deviceId, item.command, item.$id);
+  } catch (error) {
+    console.error(`[WS] Queue dispatch failed: ${deviceId} | ${error.message}`);
+    return false;
+  }
+}
+
 // ==================================// COMPLETE COMMAND
 //
 // IMPORTANT:
@@ -984,6 +1000,7 @@ module.exports = {
 
   sendCommand,
   getCommand,
-  completeCommand
+  completeCommand,
+  dispatchNextPendingCommand
 
 };
