@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { authFetch, getDevice } from "../api";
+import { sendPumpCommand } from "../websocket";
 import VoiceControl from "./VoiceControl";
 import Icon from "./Icon";
 
@@ -276,43 +277,6 @@ function ManualControl({
   // ONLY when device is online
   // =========================================
 
-  async function loadPumpStatus() {
-    if (!deviceOnline) {
-      return;
-    }
-
-    try {
-      const res = await authFetch(
-        `/api/status/${selectedDeviceId}`,
-        { cache: "no-store" }
-      );
-
-      const data = await res.json();
-
-      // Do not let an old server status overwrite the optimistic
-      // state while the requested device state is still settling.
-      if (
-        pendingDeviceState &&
-        (data.status === "ON" || data.status === "OFF") &&
-        data.status !== pendingDeviceState
-      ) {
-        return;
-      }
-
-      if (data.status === "ON") {
-        setIsOn(true);
-      }
-
-      if (data.status === "OFF") {
-        setIsOn(false);
-      }
-    } catch (err) {
-      console.log(
-        "Pump status error:",
-        err
-      );
-    }
-  }
 
   // =========================================
   // Device heartbeat/status polling
@@ -341,78 +305,27 @@ function ManualControl({
   // =========================================
 
   async function sendCommand(command) {
-    if (!deviceOnline) {
-
-      return;
-    }
-
-    if (loading) return;
+    if (!deviceOnline || loading) return;
 
     setLoading(true);
 
-
     try {
-      const res = await authFetch(
-        "/api/command/send",
-        {
-          method: "POST",
+      const data = await sendPumpCommand(selectedDeviceId, command);
 
-          headers: {
-            "Content-Type": "application/json"
-          },
+      console.log("MANUAL WEBSOCKET COMMAND RESPONSE:", data);
 
-          body: JSON.stringify({
-            deviceId: selectedDeviceId,
-            command
-          })
-        }
-      );
+      if (data && data.ignored) return;
 
-      const data = await res.json();
-
-      console.log("MANUAL COMMAND RESPONSE:", {
-        status: res.status,
-        ok: res.ok,
-        data
-      });
-
-      // Show backend authentication/owner errors clearly
-      if (!res.ok) {
-        setLoading(false);
-        return;
-      }
-
-      // Already same state
-      if (data.ignored) {
-
-
-
-        setLoading(false);
-
-        return;
-      }
-
-      // Command successfully created
-      if (data.$id) {
-
-
-
-        if (onCommandSent) {
-          setTimeout(() => {
-            onCommandSent();
-          }, 3000);
-        }
-      } else {
+      if (data && data.$id && onCommandSent) {
+        setTimeout(() => {
+          onCommandSent();
+        }, 3000);
       }
     } catch (err) {
-      console.log(
-        "Command error:",
-        err
-      );
-
+      console.log("WebSocket command error:", err);
+    } finally {
+      setLoading(false);
     }
-
-    setLoading(false);
   }
 
   // =========================================

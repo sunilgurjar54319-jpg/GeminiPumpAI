@@ -10,6 +10,7 @@ import Register from "./components/Register";
 import "./App.css";
 
 import { authFetch, getDevice } from "./api";
+import { sendPumpCommand } from "./websocket";
 import {
   account,
   client,
@@ -265,238 +266,70 @@ function App() {
   }
 
   async function toggleDevice(deviceId) {
-    if (!deviceId) return;
+    if (!deviceId || deviceToggleLoading[deviceId]) return;
 
-    if (deviceToggleLoading[deviceId]) {
-      return;
-    }
-
-    const currentState =
-      deviceStates[deviceId] === "ON"
-        ? "ON"
-        : "OFF";
-
-    const nextCommand =
-      currentState === "ON"
-        ? "OFF"
-        : "ON";
-
-    // Optimistic UI: switch changes immediately on tap.
-    // Keep the original state so failed commands can be reverted.
+    const currentState = deviceStates[deviceId] === "ON" ? "ON" : "OFF";
+    const nextCommand = currentState === "ON" ? "OFF" : "ON";
     const originalState = currentState;
 
-    // Remember the state this command is trying to reach.
     pendingDeviceStates.current[deviceId] = nextCommand;
-    setPendingDeviceState(prev => ({
-      ...prev,
-      [deviceId]: nextCommand
-    }));
-
-    // Clear any previous toggle error for this device.
-    setDeviceToggleError(prev => ({
-      ...prev,
-      [deviceId]: ""
-    }));
-
-    setDeviceStates(prev => ({
-      ...prev,
-      [deviceId]: nextCommand
-    }));
+    setPendingDeviceState(prev => ({ ...prev, [deviceId]: nextCommand }));
+    setDeviceToggleError(prev => ({ ...prev, [deviceId]: "" }));
+    setDeviceStates(prev => ({ ...prev, [deviceId]: nextCommand }));
 
     try {
-      setDeviceToggleLoading(prev => ({
-        ...prev,
-        [deviceId]: true
-      }));
+      setDeviceToggleLoading(prev => ({ ...prev, [deviceId]: true }));
 
-      // Keep the same online protection used by ManualControl.
-      const device = await getDevice(deviceId);
+      // Pump command is sent only through the authenticated WebSocket.
+      const data = await sendPumpCommand(deviceId, nextCommand);
 
-      if (!device || device.success === false) {
-        throw new Error("Device API failed");
-      }
-
-      if (!device.lastSeen) {
-        console.log(
-          "QuickControls: device offline",
-          deviceId
-        );
-
-        setDeviceStates(prev => ({
-          ...prev,
-          [deviceId]: originalState
-        }));
-
-        setDeviceToggleError(prev => ({
-          ...prev,
-          [deviceId]: "Device offline or command failed"
-        }));
-delete pendingDeviceStates.current[deviceId];
+      if (data && data.ignored) {
+        delete pendingDeviceStates.current[deviceId];
         setPendingDeviceState(prev => {
           const next = { ...prev };
           delete next[deviceId];
           return next;
         });
-        setToast("Device offline or command failed");
 
-        return;
-      }
-
-      const wifiConnected =
-        String(device.wifiStatus || "").toUpperCase() ===
-        "CONNECTED";
-
-      // WebSocket presence is authoritative.
-      const online =
-        Boolean(device.lastSeen) &&
-        wifiConnected;
-
-      if (!online) {
-        console.log(
-          "QuickControls: device offline",
-          deviceId
-        );
-
-        setDeviceStates(prev => ({
-          ...prev,
-          [deviceId]: originalState
-        }));
-
-        setDeviceToggleError(prev => ({
-          ...prev,
-          [deviceId]: "Device offline or command failed"
-        }));
-delete pendingDeviceStates.current[deviceId];
-        setPendingDeviceState(prev => {
-          const next = { ...prev };
-          delete next[deviceId];
-          return next;
-        });
-        setToast("Device offline or command failed");
-
-        return;
-      }
-
-      // Give the command request a maximum of 5 seconds.
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => {
-        controller.abort();
-      }, 5000);
-
-      let res;
-
-      try {
-        res = await authFetch(
-          "/api/command/send",
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json"
-            },
-            body: JSON.stringify({
-              deviceId,
-              command: nextCommand
-            }),
-            signal: controller.signal
-          }
-        );
-      } finally {
-        clearTimeout(timeoutId);
-      }
-
-      const data = await res.json();
-
-      if (!res.ok) {
-        console.error(
-          "QuickControls command failed:",
-          data
-        );
-
-        setDeviceStates(prev => ({
-          ...prev,
-          [deviceId]: originalState
-        }));
-
-        setDeviceToggleError(prev => ({
-          ...prev,
-          [deviceId]: "Device offline or command failed"
-        }));
-delete pendingDeviceStates.current[deviceId];
-          setPendingDeviceState(prev => {
-            const next = { ...prev };
-            delete next[deviceId];
-            return next;
-          });
-delete pendingDeviceStates.current[deviceId];
-                    setPendingDeviceState(prev => {
-                      const next = { ...prev };
-                      delete next[deviceId];
-                      return next;
-                    });
-                    setToast("Device offline or command failed");
-
-        return;
-      }
-
-      if (data.ignored) {
-        if (
-          data.status === "ON" ||
-          data.status === "OFF"
-        ) {
-          delete pendingDeviceStates.current[deviceId];
-          setPendingDeviceState(prev => {
-            const next = { ...prev };
-            delete next[deviceId];
-            return next;
-          });
-
-          setDeviceStates(prev => ({
-            ...prev,
-            [deviceId]: data.status
-          }));
+        if (data.status === "ON" || data.status === "OFF") {
+          setDeviceStates(prev => ({ ...prev, [deviceId]: data.status }));
         }
-
         return;
       }
 
-      if (data.$id) {
-        // Keep the requested state visible while the device settles.
-        setDeviceStates(prev => ({
-          ...prev,
-          [deviceId]: nextCommand
-        }));
+      if (data && data.$id) {
+        setDeviceStates(prev => ({ ...prev, [deviceId]: nextCommand }));
 
         // Appwrite Realtime confirms the actual device state.
-        // Keep only a local safety timeout; it performs no network read.
         setTimeout(() => {
           if (pendingDeviceStates.current[deviceId] === nextCommand) {
             delete pendingDeviceStates.current[deviceId];
+            setPendingDeviceState(prev => {
+              const next = { ...prev };
+              delete next[deviceId];
+              return next;
+            });
           }
         }, 10000);
-
+      } else {
+        throw new Error("WebSocket command was not accepted");
       }
     } catch (err) {
-      console.error(
-        "QuickControls toggle error:",
-        err
-      );
+      console.error("QuickControls WebSocket toggle error:", err);
 
-      setDeviceStates(prev => ({
-        ...prev,
-        [deviceId]: originalState
-      }));
-
+      setDeviceStates(prev => ({ ...prev, [deviceId]: originalState }));
       setDeviceToggleError(prev => ({
         ...prev,
         [deviceId]: "Device offline or command failed"
       }));
-delete pendingDeviceStates.current[deviceId];
-        setPendingDeviceState(prev => {
-          const next = { ...prev };
-          delete next[deviceId];
-          return next;
-        });
-        setToast("Device offline or command failed");
+
+      delete pendingDeviceStates.current[deviceId];
+      setPendingDeviceState(prev => {
+        const next = { ...prev };
+        delete next[deviceId];
+        return next;
+      });
+      setToast("Device offline or command failed");
     } finally {
       setDeviceToggleLoading(prev => {
         const next = { ...prev };

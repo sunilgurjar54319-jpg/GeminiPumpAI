@@ -176,10 +176,21 @@ async function updateManualOverride(deviceId, command) {
 // ==================================// SEND NEW COMMAND
 // ==================================
 async function sendCommand(deviceId, command, source = "MANUAL") {
+  console.log(
+    `[COMMAND FLOW] REQUEST RECEIVED | device=${deviceId || "UNKNOWN"}` +
+    ` | command=${String(command || "").toUpperCase()}` +
+    ` | source=${source} | time=${new Date().toISOString()}`
+  );
+
 
   try {
 
     command = String(command || "").toUpperCase();
+
+    console.log(
+      `[COMMAND FLOW] VALIDATED | device=${deviceId}` +
+      ` | command=${command} | source=${source}`
+    );
 
     if (command !== "ON" && command !== "OFF") {
       throw new Error("Invalid command: " + command);
@@ -413,7 +424,7 @@ const STALE_AFTER_MS = 5 * 60 * 1000;
       let websocketDelivered = false;
 
       try {
-        websocketDelivered = await dispatchNextPendingCommand(deviceId);
+        websocketDelivered = await dispatchNextPendingCommand(deviceId, samePending.$id);
 
         console.log(
           websocketDelivered
@@ -444,7 +455,14 @@ const STALE_AFTER_MS = 5 * 60 * 1000;
 
     try {
 
+      console.log(
+        `[COMMAND FLOW] STATUS CHECK | device=${deviceId} | command=${command}`
+      );
       currentStatus = await getStatus(deviceId);
+      console.log(
+        `[COMMAND FLOW] STATUS RESULT | device=${deviceId}` +
+        ` | status=${String(currentStatus?.status || "UNKNOWN").toUpperCase()}`
+      );
 
     } catch (error) {
 
@@ -527,7 +545,7 @@ const STALE_AFTER_MS = 5 * 60 * 1000;
     let websocketDelivered = false;
 
     try {
-      websocketDelivered = await dispatchNextPendingCommand(deviceId);
+      websocketDelivered = await dispatchNextPendingCommand(deviceId, result.$id);
 
       if (websocketDelivered) {
         console.log(
@@ -826,7 +844,7 @@ async function getCommand(deviceId) {
 
 
 // Dispatch the oldest unfinished command for this device.
-async function dispatchNextPendingCommand(deviceId) {
+async function dispatchNextPendingCommand(deviceId, expectedCommandId = null) {
   try {
     const pending = await databases.listDocuments(
       DATABASE_ID,
@@ -839,9 +857,16 @@ async function dispatchNextPendingCommand(deviceId) {
         Query.limit(1)
       ]
     );
+
     if (!pending.documents.length) return false;
+
     const item = pending.documents[0];
-    return sendCommandToDevice(deviceId, item.command, item.$id);
+    const delivered = await sendCommandToDevice(deviceId, item.command, item.$id);
+
+    // Preserve FIFO order; report success only for the requested command.
+    return Boolean(delivered) && (
+      !expectedCommandId || String(item.$id) === String(expectedCommandId)
+    );
   } catch (error) {
     console.error(`[WS] Queue dispatch failed: ${deviceId} | ${error.message}`);
     return false;

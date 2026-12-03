@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getHistory, clearHistory } from "../api";
+import { getPumpHistory, clearPumpHistory } from "../websocket";
 import Icon from "./Icon";
 import { client, APPWRITE_DATABASE_ID } from "../appwrite";
 
@@ -14,7 +14,7 @@ function HistoryCard({ deviceName, selectedDeviceId }) {
     if (!selectedDeviceId) return;
 
     try {
-      const data = await getHistory(selectedDeviceId);
+      const data = await getPumpHistory(selectedDeviceId);
       setHistory(Array.isArray(data) ? data : []);
     } catch (err) {
       console.error("History Error:", err);
@@ -32,7 +32,7 @@ function HistoryCard({ deviceName, selectedDeviceId }) {
     try {
       setLoading(true);
 
-      const result = await clearHistory(selectedDeviceId);
+      const result = await clearPumpHistory(selectedDeviceId);
 
       if (result?.success !== false) {
         setHistory([]);

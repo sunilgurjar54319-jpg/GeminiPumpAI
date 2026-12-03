@@ -5,7 +5,6 @@ import Icon from "./Icon";
 
 function DeviceConnection({ onNameChanged, selectedDeviceId }) {
   const [data, setData] = useState(null);
-  const [pumpStatus, setPumpStatus] = useState("UNKNOWN");
 
   const [online, setOnline] = useState(false);
 
@@ -61,53 +60,6 @@ function DeviceConnection({ onNameChanged, selectedDeviceId }) {
       );
 
       setOnline(false);
-    }
-  }
-
-
-  // =========================================
-  // PUMP REAL STATUS
-  // =========================================
-
-  async function fetchPumpStatus() {
-
-    try {
-
-      const res = await deviceFetch(
-        `/api/status/${selectedDeviceId}`,
-        {
-          cache: "no-store"
-        }
-      );
-
-      if (!res.ok) {
-        throw new Error("Status API error");
-      }
-
-      const result = await res.json();
-
-      const status =
-        String(
-          result?.status || "UNKNOWN"
-        ).toUpperCase();
-
-      if (
-        status === "ON" ||
-        status === "OFF"
-      ) {
-        setPumpStatus(status);
-      } else {
-        setPumpStatus("UNKNOWN");
-      }
-
-    } catch (err) {
-
-      console.error(
-        "Pump status error:",
-        err
-      );
-
-      setPumpStatus("UNKNOWN");
     }
   }
 
@@ -209,14 +161,12 @@ function DeviceConnection({ onNameChanged, selectedDeviceId }) {
 
     // Device बदलते ही पुराने device का data हटाएँ
     setData(null);
-    setPumpStatus("UNKNOWN");
     setOnline(false);
     setNameMessage("");
 
     // Device open/change होने पर एक बार status read करें.
     // Continuous 5-second polling नहीं — Appwrite reads कम रखने के लिए.
     fetchDeviceStatus();
-    fetchPumpStatus();
 
   }, [selectedDeviceId]);
 

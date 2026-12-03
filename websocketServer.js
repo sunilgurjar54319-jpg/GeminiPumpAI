@@ -2,6 +2,10 @@ const WebSocket = require("ws");
 const { heartbeatDevice } = require("./services/deviceService");
 const { updateStatus } = require("./services/statusService");
 const { getRecoveryState } = require("./services/recoveryService");
+const { Client, Account, Query } = require("node-appwrite");
+const databases = require("./config/appwrite");
+const { sendCommand } = require("./services/commandService");
+const { getHistory, clearHistory } = require("./services/historyService");
 
 const deviceConnections = new Map();
 const inFlightCommands = new Map();
@@ -43,6 +47,170 @@ function setupWebSocket(server) {
     ws.on("message", (data) => {
       try {
         const message = JSON.parse(data.toString());
+
+        if (message.action === "clientAuth") {
+          (async () => {
+            try {
+              const token = String(message.token || "").trim();
+              if (!token) throw new Error("Authentication token missing");
+
+              const client = new Client()
+                .setEndpoint(process.env.APPWRITE_ENDPOINT)
+                .setProject(process.env.APPWRITE_PROJECT_ID)
+                .setJWT(token);
+
+              const account = new Account(client);
+              const user = await account.get();
+
+              ws.clientUserId = user.$id;
+              ws.clientAuthenticated = true;
+
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({
+                  type: "clientAuthenticated",
+                  userId: user.$id
+                }));
+              }
+
+              console.log("[WS] App client authenticated:", user.$id);
+            } catch (error) {
+              console.error("[WS] App authentication failed:", error.message);
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({
+                  type: "clientAuthError",
+                  error: "Invalid or expired authentication"
+                }));
+                ws.close(4401, "Authentication failed");
+              }
+            }
+          })();
+          return;
+        }
+
+        if (message.action === "clientCommand") {
+          (async () => {
+            const requestId = message.requestId || null;
+            try {
+              if (!ws.clientAuthenticated || !ws.clientUserId) {
+                throw new Error("WebSocket authentication required");
+              }
+
+              const deviceId = String(message.deviceId || "").trim();
+              const command = String(message.command || "").toUpperCase();
+
+              if (!deviceId || !["ON", "OFF"].includes(command)) {
+                throw new Error("Valid deviceId and ON/OFF command are required");
+              }
+
+              const result = await databases.listDocuments(
+                process.env.APPWRITE_DATABASE_ID,
+                process.env.APPWRITE_DEVICES_COLLECTION_ID || "devices",
+                [
+                  Query.equal("deviceId", deviceId),
+                  Query.limit(1)
+                ]
+              );
+
+              const device = result.documents[0];
+
+              if (!device) throw new Error("Device not found");
+              if (!device.ownerId || device.ownerId !== ws.clientUserId) {
+                throw new Error("You do not own this device");
+              }
+
+              const deviceSocket = deviceConnections.get(deviceId);
+              if (!deviceSocket || deviceSocket.readyState !== WebSocket.OPEN) {
+                throw new Error("Device offline");
+              }
+
+              const commandResult = await sendCommand(deviceId, command);
+
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({
+                  type: "clientCommandResult",
+                  requestId,
+                  success: true,
+                  deviceId,
+                  command,
+                  result: commandResult
+                }));
+              }
+            } catch (error) {
+              console.error("[WS] App command rejected:", error.message);
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({
+                  type: "clientCommandResult",
+                  requestId,
+                  success: false,
+                  error: error.message
+                }));
+              }
+            }
+          })();
+          return;
+        }
+
+
+        if (
+          message.action === "clientGetHistory" ||
+          message.action === "clientClearHistory"
+        ) {
+          (async () => {
+            const requestId = message.requestId || null;
+            const operation = message.action === "clientGetHistory" ? "get" : "clear";
+
+            try {
+              if (!ws.clientAuthenticated || !ws.clientUserId) {
+                throw new Error("WebSocket authentication required");
+              }
+
+              const deviceId = String(message.deviceId || "").trim();
+              if (!deviceId) throw new Error("Valid deviceId is required");
+
+              const deviceResult = await databases.listDocuments(
+                process.env.APPWRITE_DATABASE_ID,
+                process.env.APPWRITE_DEVICES_COLLECTION_ID || "devices",
+                [
+                  Query.equal("deviceId", deviceId),
+                  Query.limit(1)
+                ]
+              );
+
+              const device = deviceResult.documents[0];
+              if (!device) throw new Error("Device not found");
+              if (!device.ownerId || device.ownerId !== ws.clientUserId) {
+                throw new Error("You do not own this device");
+              }
+
+              const result = operation === "get"
+                ? await getHistory(deviceId)
+                : await clearHistory(deviceId);
+
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({
+                  type: "clientHistoryResult",
+                  requestId,
+                  success: true,
+                  operation,
+                  deviceId,
+                  result
+                }));
+              }
+            } catch (error) {
+              console.error("[WS] History request failed:", error.message);
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({
+                  type: "clientHistoryResult",
+                  requestId,
+                  success: false,
+                  operation,
+                  error: error.message
+                }));
+              }
+            }
+          })();
+          return;
+        }
 
         if (message.action === "heartbeat") {
           // WebSocket library heartbeat already keeps the connection alive.
@@ -97,7 +265,10 @@ function setupWebSocket(server) {
 
           completeCommand(commandId)
             .then(async () => {
-              console.log(`[WS] Command completed: ${commandId} -> ${deviceId}`);
+              console.log(
+                `[WS FLOW] ESP32 ACK RECEIVED | device=${deviceId}` +
+                ` | commandId=${commandId}`
+              );
               const active = inFlightCommands.get(deviceId);
               if (active && active.commandId === commandId && active.ws === ws) {
                 inFlightCommands.delete(deviceId);
@@ -208,25 +379,47 @@ function setupWebSocket(server) {
 }
 
 function sendCommandToDevice(deviceId, command, commandId) {
+  console.log(
+    `[WS FLOW] SEND REQUEST | device=${deviceId}` +
+    ` | command=${command} | commandId=${commandId}`
+  );
+
   const ws = deviceConnections.get(deviceId);
-  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    console.warn(
+      `[WS FLOW] SEND BLOCKED | device=${deviceId}` +
+      ` | command=${command} | reason=${!ws ? "not-connected" : "socket-not-open"}` +
+      ` | readyState=${ws ? ws.readyState : "NO_SOCKET"}`
+    );
+    return false;
+  }
 
   const active = inFlightCommands.get(deviceId);
   if (active) {
-    console.log(`[WS] Waiting for command acknowledgement: ${active.commandId}`);
-    return true; // This command remains persisted in Appwrite's queue.
+    console.log(
+      `[WS FLOW] QUEUED WAITING | device=${deviceId}` +
+      ` | newCommand=${command} | activeCommandId=${active.commandId}`
+    );
+    return false; // Still queued; active command must finish first.
   }
 
   inFlightCommands.set(deviceId, { commandId, ws });
   try {
     ws.send(JSON.stringify({ type: "command", deviceId, command, commandId }));
-    console.log(`[WS] Command sent: ${command} -> ${deviceId} | commandId=${commandId}`);
+    console.log(
+      `[WS FLOW] SEND SUCCESS | device=${deviceId}` +
+      ` | command=${command} | commandId=${commandId}`
+    );
     return true;
   } catch (error) {
     if (inFlightCommands.get(deviceId)?.commandId === commandId) {
       inFlightCommands.delete(deviceId);
     }
-    console.error(`[WS] Send failed: ${deviceId} | ${error.message}`);
+    console.error(
+      `[WS FLOW] SEND ERROR | device=${deviceId}` +
+      ` | command=${command} | commandId=${commandId}` +
+      ` | error=${error.message}`
+    );
     return false;
   }
 }

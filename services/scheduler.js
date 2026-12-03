@@ -143,6 +143,18 @@ function getIndiaDateString(indiaDate) {
 
 }
 
+// =========================================
+// Format Time HH:MM
+// =========================================
+
+function getTimeString(indiaDate) {
+  return (
+    String(indiaDate.getHours()).padStart(2, "0") +
+    ":" +
+    String(indiaDate.getMinutes()).padStart(2, "0")
+  );
+}
+
 
 // =========================================
 // Cleanup Old Completed One-Time Schedules
@@ -1314,6 +1326,19 @@ function addScheduleTask(scheduleId, task) {
   scheduleTasks.get(scheduleId).push(task);
 }
 
+function scheduleEventRetry(scheduleId, eventType, delay = 15000) {
+  const timer = setTimeout(() => {
+    runScheduledEvent(scheduleId, eventType);
+  }, delay);
+
+  addScheduleTask(scheduleId, timer);
+  console.log(
+    `[SCHEDULER] Retry queued | id=${scheduleId}` +
+    ` | event=${eventType} | delayMs=${delay}`
+  );
+}
+
+
 async function runScheduledEvent(scheduleId, eventType) {
   try {
     const schedule = await databases.getDocument(
@@ -1332,7 +1357,34 @@ async function runScheduledEvent(scheduleId, eventType) {
 
     const isOneTime = Boolean(schedule.scheduledDate);
 
+    if (
+      eventType === "START" &&
+      isOneTime &&
+      schedule.endTime &&
+      currentTime >= schedule.endTime
+    ) {
+      console.log(
+        `[SCHEDULER] START retry skipped; end time passed | id=${scheduleId}` +
+        ` | now=${currentTime} | end=${schedule.endTime}`
+      );
+      return;
+    }
+    console.log(
+      `[SCHEDULER] EVENT TRIGGERED | event=${eventType}` +
+      ` | id=${schedule.$id}` +
+      ` | device=${schedule.deviceId || "UNKNOWN"}` +
+      ` | now=${currentDate} ${currentTime}` +
+      ` | scheduled=${eventType === "START" ? schedule.startTime : schedule.endTime}` +
+      ` | type=${isOneTime ? "ONE-TIME" : "RECURRING"}`
+    );
+
+
     if (isOneTime && schedule.scheduledDate !== currentDate) {
+      console.log(
+        `[SCHEDULER] EVENT SKIPPED | event=${eventType} | id=${scheduleId}` +
+        ` | reason=date-mismatch | scheduledDate=${schedule.scheduledDate}` +
+        ` | today=${currentDate}`
+      );
       return;
     }
 
@@ -1340,6 +1392,10 @@ async function runScheduledEvent(scheduleId, eventType) {
       `${currentDate}_${eventType}_${schedule.startTime || ""}_${schedule.endTime || ""}`;
 
     if (schedule.lastExecuted === executionKey) {
+      console.log(
+        `[SCHEDULER] EVENT SKIPPED | event=${eventType} | id=${scheduleId}` +
+        ` | reason=already-executed | key=${executionKey}`
+      );
       return;
     }
 
@@ -1353,16 +1409,34 @@ async function runScheduledEvent(scheduleId, eventType) {
         return;
       }
 
+      console.log(
+        `[SCHEDULER] START sending ON | device=${schedule.deviceId}` +
+        ` | time=${currentDate} ${currentTime} | key=${executionKey}`
+      );
+
       const commandResult = await executeCommand(
         schedule.deviceId,
         "ON",
         "SCHEDULED"
       );
 
-      if (!commandResult?.websocketDelivered) {
+      console.log(
+        `[SCHEDULER] START command result | device=${schedule.deviceId}` +
+        ` | websocketDelivered=${Boolean(commandResult?.websocketDelivered)}` +
+        ` | ignored=${Boolean(commandResult?.ignored)}` +
+        ` | blocked=${Boolean(commandResult?.blocked)}` +
+        ` | result=${JSON.stringify(commandResult ?? null)}`
+      );
+
+      if (
+        !commandResult?.websocketDelivered &&
+        !(commandResult?.ignored &&
+          String(commandResult?.status || "").toUpperCase() === "ON")
+      ) {
         console.log(
           `[SCHEDULER] START not delivered via WebSocket: ${schedule.deviceId}`
         );
+        scheduleEventRetry(scheduleId, "START");
         return;
       }
 
@@ -1416,18 +1490,35 @@ async function runScheduledEvent(scheduleId, eventType) {
       let endDelivered = true;
 
       if (!anotherScheduleActive) {
+        console.log(
+          `[SCHEDULER] END sending OFF | device=${schedule.deviceId}` +
+          ` | time=${currentDate} ${currentTime} | key=${executionKey}`
+        );
+
         const commandResult = await executeCommand(
           schedule.deviceId,
           "OFF",
           "SCHEDULED"
         );
 
-        endDelivered = Boolean(commandResult?.websocketDelivered);
+        endDelivered = Boolean(
+          commandResult?.websocketDelivered ||
+          (commandResult?.ignored &&
+           String(commandResult?.status || "").toUpperCase() === "OFF")
+        );
+
+        console.log(
+          `[SCHEDULER] END command result | device=${schedule.deviceId}` +
+          ` | websocketDelivered=${endDelivered}` +
+          ` | ignored=${Boolean(commandResult?.ignored)}` +
+          ` | result=${JSON.stringify(commandResult ?? null)}`
+        );
 
         if (!endDelivered) {
           console.log(
             `[SCHEDULER] END OFF not delivered via WebSocket: ${schedule.deviceId}`
           );
+          scheduleEventRetry(scheduleId, "END");
           return;
         }
       } else {
@@ -1470,11 +1561,46 @@ function scheduleOneTimeEvent(schedule, eventType, time) {
   const target = new Date(
     `${schedule.scheduledDate}T${time}:00+05:30`
   );
-
   const delay = target.getTime() - Date.now();
 
-  // Already passed: do not create a continuous polling loop.
-  if (delay <= 0) return;
+  if (delay <= 0) {
+    const now = getIndiaDate();
+    const currentDate = getIndiaDateString(now);
+    const currentTime = getTimeString(now);
+
+    if (currentDate !== schedule.scheduledDate) return;
+
+    let eventToRun = null;
+
+    if (eventType === "START") {
+      if (
+        currentTime >= time &&
+        (!schedule.endTime || currentTime < schedule.endTime)
+      ) {
+        eventToRun = "START";
+      }
+    } else if (
+      eventType === "END" &&
+      currentTime >= time
+    ) {
+      eventToRun = "END";
+    }
+
+    if (eventToRun) {
+      const timer = setTimeout(() => {
+        runScheduledEvent(schedule.$id, eventToRun);
+      }, 0);
+
+      addScheduleTask(schedule.$id, timer);
+
+      console.log(
+        `[SCHEDULER] Missed one-time event recovery | id=${schedule.$id}` +
+        ` | event=${eventToRun} | now=${currentDate} ${currentTime}`
+      );
+    }
+
+    return;
+  }
 
   const timer = setTimeout(() => {
     runScheduledEvent(schedule.$id, eventType);
@@ -1629,7 +1755,19 @@ async function initializeScheduler() {
       ]
     );
 
+    console.log(`[SCHEDULER] Loaded ${result.documents.length} enabled schedule(s)`);
+
     for (const schedule of result.documents) {
+      console.log(
+        `[SCHEDULER] Schedule loaded | id=${schedule.$id}` +
+        ` | device=${schedule.deviceId || "UNKNOWN"}` +
+        ` | enabled=${schedule.enabled}` +
+        ` | type=${schedule.scheduledDate ? "ONE-TIME" : "RECURRING"}` +
+        ` | date=${schedule.scheduledDate || "daily/selected days"}` +
+        ` | days=${schedule.days || "N/A"}` +
+        ` | START=${schedule.startTime || "NOT SET"}` +
+        ` | END=${schedule.endTime || "NOT SET"}`
+      );
       scheduleDocument(schedule);
     }
 
