@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { authFetch, deviceFetch } from "../api";
+import { getPumpDevice, updatePumpDeviceName } from "../websocket";
 import Icon from "./Icon";
 
 function DeviceConnection({ onNameChanged, selectedDeviceId }) {
@@ -17,51 +17,24 @@ function DeviceConnection({ onNameChanged, selectedDeviceId }) {
   // =========================================
   // DEVICE + SENSOR STATUS
   // =========================================
-
   async function fetchDeviceStatus() {
     try {
-      const res = await deviceFetch(
-        `/api/device/${selectedDeviceId}`,
-        {
-          cache: "no-store"
-        }
-      );
-
-      if (!res.ok) {
-        throw new Error("Device API error");
-      }
-
-      const result = await res.json();
-
+      const result = await getPumpDevice(selectedDeviceId);
       setData(result);
 
-      // -----------------------------
-      // ONLINE / OFFLINE
-      // -----------------------------
-
       if (result.lastSeen) {
-        const lastSeen =
-          new Date(result.lastSeen).getTime();
-
+        const lastSeen = new Date(result.lastSeen).getTime();
         const now = Date.now();
-
-        setOnline(
-          now - lastSeen <= 60000
-        );
+        setOnline(now - lastSeen <= 60000);
       } else {
         setOnline(false);
       }
-
     } catch (err) {
-
-      console.error(
-        "Device status error:",
-        err
-      );
-
+      console.error("Device status error:", err);
       setOnline(false);
     }
   }
+
 
 
   // =========================================
@@ -69,85 +42,38 @@ function DeviceConnection({ onNameChanged, selectedDeviceId }) {
   // =========================================
 
   async function saveDeviceName() {
-
-    const name =
-      newDeviceName.trim();
+    const name = newDeviceName.trim();
 
     if (!name) {
-
-      setNameMessage(
-        "Device name खाली नहीं हो सकता"
-      );
-
+      setNameMessage("Device name खाली नहीं हो सकता");
       return;
     }
 
     try {
-
       setSavingName(true);
       setNameMessage("");
 
-      const res = await authFetch(
-        `/api/device/${selectedDeviceId}/name`,
-        {
-          method: "PUT",
+      const result = await updatePumpDeviceName(selectedDeviceId, name);
 
-          headers: {
-            "Content-Type":
-              "application/json"
-          },
-
-          body: JSON.stringify({
-            deviceName: name
-          })
-        }
-      );
-
-      const result =
-        await res.json();
-
-      if (
-        !res.ok ||
-        !result.success
-      ) {
-
-        throw new Error(
-          result.error ||
-          "Name update failed"
-        );
+      if (!result.success) {
+        throw new Error(result.error || "Name update failed");
       }
 
       setData((prev) => ({
         ...prev,
-        deviceName:
-          result.deviceName
+        deviceName: result.deviceName
       }));
 
-      // App.jsx को नया device name तुरंत दें
-      // ताकि dashboard के सभी components में नया नाम दिखे।
       if (onNameChanged) {
         onNameChanged(result.deviceName);
       }
 
       setEditingName(false);
-
-      setNameMessage(
-        "Device name updated successfully"
-      );
-
+      setNameMessage("Device name updated successfully");
     } catch (err) {
-
-      console.error(
-        "Device name update error:",
-        err
-      );
-
-      setNameMessage(
-        err.message
-      );
-
+      console.error("Device name update error:", err);
+      setNameMessage(err.message);
     } finally {
-
       setSavingName(false);
     }
   }

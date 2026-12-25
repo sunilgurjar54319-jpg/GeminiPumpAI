@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { getStatus, getDevice } from "../api";
+import { getDevice } from "../api";
+import { getPumpStatus } from "../websocket";
 
 
 // Heartbeat 30 seconds se purana ho to ESP32 offline
@@ -37,7 +38,7 @@ function StatusCard({ refresh, deviceName, selectedDeviceId }) {
       setLoading(true);
       setError("");
 
-      const data = await getStatus(selectedDeviceId);
+      const data = await getPumpStatus(selectedDeviceId);
 
       console.log("Pump Status API:", data);
 

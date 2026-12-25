@@ -1,6 +1,13 @@
 const WebSocket = require("ws");
-const { heartbeatDevice } = require("./services/deviceService");
-const { updateStatus } = require("./services/statusService");
+const {
+  heartbeatDevice,
+  registerDevice,
+  getDevice,
+  updateDeviceName,
+  deleteDevice,
+  listDevices
+} = require("./services/deviceService");
+const { updateStatus, getStatus } = require("./services/statusService");
 const { getRecoveryState } = require("./services/recoveryService");
 const { Client, Account, Query } = require("node-appwrite");
 const databases = require("./config/appwrite");
@@ -81,6 +88,140 @@ function setupWebSocket(server) {
                   error: "Invalid or expired authentication"
                 }));
                 ws.close(4401, "Authentication failed");
+              }
+            }
+          })();
+          return;
+        }
+
+        if (
+          [
+            "clientGetDevice",
+            "clientListDevices",
+            "clientRegisterDevice",
+            "clientUpdateDeviceName",
+            "clientDeleteDevice",
+            "clientGetStatus"
+          ].includes(message.action)
+        ) {
+          (async () => {
+            const requestId = message.requestId || null;
+            const action = message.action;
+
+            try {
+              if (!ws.clientAuthenticated || !ws.clientUserId) {
+                throw new Error("WebSocket authentication required");
+              }
+
+              const databaseId = process.env.APPWRITE_DATABASE_ID;
+              const collectionId =
+                process.env.APPWRITE_DEVICES_COLLECTION_ID || "devices";
+
+              let result;
+
+              if (action === "clientListDevices") {
+                result = {
+                  success: true,
+                  devices: await listDevices(ws.clientUserId)
+                };
+              } else if (action === "clientRegisterDevice") {
+                const deviceId = String(message.deviceId || "").trim();
+                const deviceName = String(message.deviceName || deviceId).trim();
+
+                if (!deviceId) throw new Error("deviceId is required");
+                if (!deviceName) throw new Error("deviceName is required");
+
+                const existing = await databases.listDocuments(
+                  databaseId,
+                  collectionId,
+                  [Query.equal("deviceId", deviceId), Query.limit(1)]
+                );
+
+                if (existing.documents.length) {
+                  throw new Error("Device already exists");
+                }
+
+                const device = await registerDevice(
+                  deviceId,
+                  deviceName,
+                  ws.clientUserId
+                );
+                result = { success: true, device };
+              } else {
+                const deviceId = String(message.deviceId || "").trim();
+                if (!deviceId) throw new Error("Valid deviceId is required");
+
+                const found = await databases.listDocuments(
+                  databaseId,
+                  collectionId,
+                  [Query.equal("deviceId", deviceId), Query.limit(1)]
+                );
+
+                const device = found.documents[0];
+                if (!device) throw new Error("Device not found");
+                if (device.ownerId !== ws.clientUserId) {
+                  throw new Error("You do not own this device");
+                }
+
+                if (action === "clientGetStatus") {
+                  result = await getStatus(deviceId);
+                } else if (action === "clientGetDevice") {
+                  const d = await getDevice(deviceId);
+                  result = {
+                    success: true,
+                    deviceId: d.deviceId,
+                    deviceName: d.deviceName || d.deviceId,
+                    deviceType: d.deviceType || "GENERIC",
+                    sensorEnabled: d.sensorEnabled === true,
+                    sensors: {
+                      voltage: d.voltageSensor === true,
+                      current: d.currentSensor === true,
+                      float: d.floatSensor === true,
+                      pressure: d.pressureSensor === true,
+                      temperature: d.temperatureSensor === true
+                    },
+                    wifiStatus: d.wifiStatus,
+                    lastSeen: d.lastSeen
+                  };
+                } else if (action === "clientUpdateDeviceName") {
+                  const deviceName = String(message.deviceName || "").trim();
+                  if (!deviceName) throw new Error("Device name is required");
+
+                  const updated = await updateDeviceName(deviceId, deviceName);
+                  result = {
+                    success: true,
+                    deviceId: updated.deviceId,
+                    deviceName: updated.deviceName
+                  };
+                } else if (action === "clientDeleteDevice") {
+                  await deleteDevice(device.$id);
+                  result = {
+                    success: true,
+                    deviceId: device.deviceId,
+                    deviceName: device.deviceName
+                  };
+                }
+              }
+
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({
+                  type: "clientDeviceResult",
+                  requestId,
+                  action,
+                  success: true,
+                  result
+                }));
+              }
+            } catch (error) {
+              console.error("[WS] Device request failed (" + action + "):", error.message);
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({
+                  type: "clientDeviceResult",
+                  requestId,
+                  action,
+                  success: false,
+                  error: error.message
+                }));
               }
             }
           })();

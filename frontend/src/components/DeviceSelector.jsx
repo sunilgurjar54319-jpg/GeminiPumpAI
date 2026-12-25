@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { authFetch } from "../api";
+import { listPumpDevices, registerPumpDevice } from "../websocket";
 import { Html5Qrcode } from "html5-qrcode";
 import Icon from "./Icon";
 
@@ -69,18 +69,7 @@ function DeviceSelector({
       setLoading(true);
       setMessage("");
 
-      const res = await authFetch("/api/device/list");
-      const data = await res.json();
-
-      if (!res.ok || data.success === false) {
-        throw new Error(
-          data.error || data.message || `HTTP ${res.status}`
-        );
-      }
-
-      const list = Array.isArray(data.devices)
-        ? data.devices
-        : [];
+      const list = await listPumpDevices();
 
       setDevices(list);
 
@@ -125,26 +114,8 @@ function DeviceSelector({
       setAdding(true);
       setMessage("");
 
-      const res = await authFetch("/api/device/register", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          deviceId,
-          deviceName
-        })
-      });
-
-      const data = await res.json();
-
-      if (!res.ok || data.success === false) {
-        throw new Error(
-          data.error ||
-          data.message ||
-          "Device add failed"
-        );
-      }
+      const data = await registerPumpDevice(deviceId, deviceName);
+      if (data.success === false) throw new Error(data.error || data.message || "Device add failed");
 
       setNewDeviceId("");
       setNewDeviceName("");

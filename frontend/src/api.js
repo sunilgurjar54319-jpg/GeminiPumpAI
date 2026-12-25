@@ -1,4 +1,5 @@
 import { account } from "./appwrite";
+import { getPumpDevice } from "./websocket";
 
 const API = "https://geminipumpai.onrender.com";
 
@@ -83,17 +84,7 @@ export async function deviceFetch(path, options = {}) {
 // GET DEVICE STATUS
 // =========================================
 export async function getDevice(deviceId) {
-  const res = await deviceFetch(
-    `/api/device/${deviceId}`
-  );
-
-  if (!res.ok) {
-    throw new Error(
-      `Device API HTTP ${res.status}`
-    );
-  }
-
-  return await res.json();
+  return await getPumpDevice(deviceId);
 }
 
 // =========================================
@@ -159,15 +150,6 @@ export async function deleteSchedule(id) {
   return await res.json();
 }
 
-
-// =========================================
-// Get Pump Status
-// =========================================
-export async function getStatus(deviceId) {
-  const res = await authFetch(`/api/status/${deviceId}`);
-
-  return await res.json();
-}
 
 
 // =========================================

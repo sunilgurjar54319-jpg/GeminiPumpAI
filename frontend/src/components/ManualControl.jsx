@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { authFetch, getDevice } from "../api";
-import { sendPumpCommand } from "../websocket";
+import { getDevice } from "../api";
+import { sendPumpCommand, updatePumpDeviceName, deletePumpDevice } from "../websocket";
 import VoiceControl from "./VoiceControl";
 import Icon from "./Icon";
 
@@ -105,25 +105,10 @@ function ManualControl({
       setSavingName(true);
       setNameMessage("");
 
-      const res = await authFetch(
-        `/api/device/${selectedDeviceId}/name`,
-        {
-          method: "PUT",
-          headers: {
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({
-            deviceName: name
-          })
-        }
-      );
+      const result = await updatePumpDeviceName(selectedDeviceId, name);
 
-      const result = await res.json();
-
-      if (!res.ok || !result.success) {
-        throw new Error(
-          result.error || "Name update failed"
-        );
+      if (!result.success) {
+        throw new Error(result.error || "Name update failed");
       }
 
       setEditingName(false);
@@ -150,27 +135,16 @@ function ManualControl({
       `Delete device "${displayName}" (${selectedDeviceId})?\n\nOnly this selected device will be deleted.`
     );
 
-    if (!confirmed) {
-      return;
-    }
+    if (!confirmed) return;
 
     try {
       setDeletingDevice(true);
       setNameMessage("");
 
-      const res = await authFetch(
-        `/api/device/${encodeURIComponent(selectedDeviceId)}`,
-        {
-          method: "DELETE"
-        }
-      );
+      const result = await deletePumpDevice(selectedDeviceId);
 
-      const result = await res.json();
-
-      if (!res.ok || !result.success) {
-        throw new Error(
-          result.error || "Device delete failed"
-        );
+      if (!result.success) {
+        throw new Error(result.error || "Device delete failed");
       }
 
       setShowSettings(false);
@@ -180,18 +154,9 @@ function ManualControl({
       if (onCommandSent) {
         onCommandSent();
       }
-
     } catch (err) {
-
-      console.error(
-        "Device delete error:",
-        err
-      );
-
-      setNameMessage(
-        err.message || "Device delete failed"
-      );
-
+      console.error("Device delete error:", err);
+      setNameMessage(err.message);
     } finally {
       setDeletingDevice(false);
     }

@@ -98,6 +98,21 @@ export function connectPumpWebSocket() {
           return;
         }
 
+        if (message.type === "clientDeviceResult") {
+          const request = pendingRequests.get(message.requestId);
+          if (!request) return;
+
+          clearTimeout(request.timeout);
+          pendingRequests.delete(message.requestId);
+
+          if (message.success) {
+            request.resolve(message.result);
+          } else {
+            request.reject(new Error(message.error || "Device request failed"));
+          }
+          return;
+        }
+
         if (message.type === "clientHistoryResult") {
           const request = pendingRequests.get(message.requestId);
           if (!request) return;
@@ -219,6 +234,60 @@ async function sendHistoryRequest(action, deviceId) {
       reject(error);
     }
   });
+}
+
+async function sendDeviceRequest(action, payload = {}) {
+  const ws = await connectPumpWebSocket();
+
+  if (ws.readyState !== WebSocket.OPEN || !ws.clientAuthenticated) {
+    throw new Error("WebSocket is not authenticated");
+  }
+
+  const requestId = `${Date.now()}-${++requestCounter}`;
+
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      pendingRequests.delete(requestId);
+      reject(new Error("Device response timeout"));
+    }, 15000);
+
+    pendingRequests.set(requestId, { resolve, reject, timeout });
+
+    try {
+      ws.send(JSON.stringify({ action, requestId, ...payload }));
+    } catch (error) {
+      clearTimeout(timeout);
+      pendingRequests.delete(requestId);
+      reject(error);
+    }
+  });
+}
+
+export function getPumpStatus(deviceId) {
+  if (!deviceId) throw new Error("A valid deviceId is required");
+  return sendDeviceRequest("clientGetStatus", { deviceId });
+}
+
+export function getPumpDevice(deviceId) {
+  if (!deviceId) throw new Error("A valid deviceId is required");
+  return sendDeviceRequest("clientGetDevice", { deviceId });
+}
+
+export async function listPumpDevices() {
+  const result = await sendDeviceRequest("clientListDevices");
+  return result.devices || [];
+}
+
+export function registerPumpDevice(deviceId, deviceName) {
+  return sendDeviceRequest("clientRegisterDevice", { deviceId, deviceName });
+}
+
+export function updatePumpDeviceName(deviceId, deviceName) {
+  return sendDeviceRequest("clientUpdateDeviceName", { deviceId, deviceName });
+}
+
+export function deletePumpDevice(deviceId) {
+  return sendDeviceRequest("clientDeleteDevice", { deviceId });
 }
 
 export function getPumpHistory(deviceId) {

@@ -10,7 +10,7 @@ import Register from "./components/Register";
 import "./App.css";
 
 import { authFetch, getDevice } from "./api";
-import { sendPumpCommand } from "./websocket";
+import { sendPumpCommand, getPumpStatus } from "./websocket";
 import {
   account,
   client,
@@ -168,16 +168,7 @@ function App() {
     if (!deviceId) return;
 
     try {
-      const res = await authFetch(
-        `/api/device/${deviceId}?t=${Date.now()}`,
-        { cache: "no-store" }
-      );
-
-      if (!res.ok) {
-        throw new Error("Device API error");
-      }
-
-      const data = await res.json();
+      const data = await getDevice(deviceId);
 
       setDeviceName(
         data.deviceName ||
@@ -220,14 +211,7 @@ function App() {
 
       if (!online) return;
 
-      const res = await authFetch(
-        `/api/status/${encodeURIComponent(deviceId)}?t=${Date.now()}`,
-        { cache: "no-store" }
-      );
-
-      if (!res.ok) return;
-
-      const data = await res.json();
+      const data = await getPumpStatus(deviceId);
 
       // Do not let stale status overwrite the optimistic toggle.
       const pendingState = pendingDeviceStates.current[deviceId];
